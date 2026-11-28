@@ -1,1 +1,258 @@
 
+<?php
+// =========================================================================
+// ZONA COMPARTIDA (Listas permitidas y variables de estado)
+// =========================================================================
+$actividadesPermitidas = ["Spinning", "Yoga", "Natación", "Tenis", "Pilates", "Aeróbicos"];
+$instructoresPermitidos = ["Ana López", "Miguel Torres", "Carmen Ruiz", "David García", "Laura Martín"];
+
+$numReservas = 0;
+$reservas = [];
+$errores = [];
+$errorGet = "";
+$mostrarTabla = false;
+
+// =========================================================================
+// PARTE DE JONATHAN (Paso 1: Recoger número de reservas por GET)
+// =========================================================================
+if (isset($_GET['num_reservas'])) {
+    // TODO Jonathan: Validar que $_GET['num_reservas'] sea un entero positivo (> 0)
+    // Si es válido: $numReservas = (int) $_GET['num_reservas'];
+    // Si no: $errorGet = "Mensaje de error";
+}
+
+// =========================================================================
+// PARTE DE DANI (Paso 2: Validar y procesar el envío por POST)
+// =========================================================================
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generar_planning'])) {
+    $reservasRecibidas = $_POST['reservas'] ?? [];
+    $numReservas = count($reservasRecibidas);
+    $hoy = strtotime(date('Y-m-d'));
+
+    foreach ($reservasRecibidas as $i => $item) {
+        $fecha = trim($item['fecha'] ?? '');
+        $actividad = trim($item['actividad'] ?? '');
+        $instructor = trim($item['instructor'] ?? '');
+        $duracion = trim($item['duracion'] ?? '');
+        $observaciones = trim($item['observaciones'] ?? '');
+        $participantes = trim($item['participantes'] ?? '');
+
+        // Guardamos los valores limpios para devolverlos prerrellenados si hay errores
+        $reservas[$i] = [
+            'fecha' => $fecha,
+            'actividad' => $actividad,
+            'instructor' => $instructor,
+            'duracion' => $duracion,
+            'observaciones' => $observaciones,
+            'participantes' => $participantes
+        ];
+
+        // 1. Validación de Fecha (formato YYYY-MM-DD del input date y no anterior a hoy)
+        if ($fecha === '') {
+            $errores[$i]['fecha'] = "La fecha es obligatoria.";
+        } else {
+            $partesFecha = explode('-', $fecha);
+            if (count($partesFecha) !== 3 || !checkdate((int)$partesFecha[1], (int)$partesFecha[2], (int)$partesFecha[0])) {
+                $errores[$i]['fecha'] = "El formato de fecha no es válido.";
+            } elseif (strtotime($fecha) < $hoy) {
+                $errores[$i]['fecha'] = "La fecha no puede ser anterior a hoy.";
+            }
+        }
+
+        // 2. Validación de Actividad
+        if ($actividad === '' || !in_array($actividad, $actividadesPermitidas, true)) {
+            $errores[$i]['actividad'] = "Seleccione una actividad válida.";
+        }
+
+        // 3. Validación de Instructor
+        if ($instructor === '' || !in_array($instructor, $instructoresPermitidos, true)) {
+            $errores[$i]['instructor'] = "Seleccione un instructor válido.";
+        }
+
+        // 4. Validación de Duración (entero entre 30 y 180 minutos)
+        if ($duracion === '' || !preg_match('/^\d+$/', $duracion) || (int)$duracion < 30 || (int)$duracion > 180) {
+            $errores[$i]['duracion'] = "La duración debe ser un número entre 30 y 180 minutos.";
+        }
+
+        // 5. Validación de Observaciones (máximo 300 caracteres)
+        if (mb_strlen($observaciones, 'UTF-8') > 300) {
+            $errores[$i]['observaciones'] = "Las observaciones no pueden superar los 300 caracteres.";
+        }
+
+        // 6. Validación de Participantes (entero entre 1 y 25)
+        if ($participantes === '' || !preg_match('/^\d+$/', $participantes) || (int)$participantes < 1 || (int)$participantes > 25) {
+            $errores[$i]['participantes'] = "El número de participantes debe estar entre 1 y 25.";
+        }
+    }
+
+    // Si no hay ningún error de validación, preparamos los datos para la tabla
+    if (empty($errores) && $numReservas > 0) {
+        foreach ($reservas as &$res) {
+            $res['observaciones'] = mb_convert_case($res['observaciones'], MB_CASE_TITLE, 'UTF-8');
+            $res['duracion'] = (int)$res['duracion'];
+            $res['participantes'] = (int)$res['participantes'];
+        }
+        unset($res);
+
+        // Ordenar por fecha ascendente y, en caso de empate, por instructor ascendente
+        usort($reservas, function ($a, $b) {
+            $cmpFecha = strcmp($a['fecha'], $b['fecha']);
+            if ($cmpFecha !== 0) {
+                return $cmpFecha;
+            }
+            return strcmp($a['instructor'], $b['instructor']);
+        });
+
+        $mostrarTabla = true;
+    }
+}
+?>
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Gestión de Reservas - EPD 7</title>
+    <style>
+        /* TODO Jonathan: Estilos para los formularios y tablas */
+        .campo-invalido {
+            border: 2px solid red;
+            background-color: #ffe6e6;
+        }
+        .mensaje-error {
+            color: red;
+            font-size: 0.9em;
+        }
+        table {
+            border-collapse: collapse;
+            width: 100%;
+            margin-top: 20px;
+        }
+        th, td {
+            border: 1px solid #333;
+            padding: 8px;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+
+<?php if ($mostrarTabla): ?>
+    <!-- ===================================================================== -->
+    <!-- PARTE DE DANI: Renderizado de la tabla resumen con rowspan y colspan  -->
+    <!-- ===================================================================== -->
+    <?php
+        $totalReservas = count($reservas);
+        $instructoresUnicos = count(array_unique(array_column($reservas, 'instructor')));
+        $actividadesUnicas = count(array_unique(array_column($reservas, 'actividad')));
+        $totalDuracion = array_sum(array_column($reservas, 'duracion'));
+        $totalParticipantes = array_sum(array_column($reservas, 'participantes'));
+
+        // Cálculo previo de rowspan para fechas e instructores consecutivos en el mismo día
+        $rowspanFecha = array_fill(0, $totalReservas, 0);
+        $rowspanInstructor = array_fill(0, $totalReservas, 0);
+
+        $i = 0;
+        while ($i < $totalReservas) {
+            $j = $i + 1;
+            while ($j < $totalReservas && $reservas[$j]['fecha'] === $reservas[$i]['fecha']) {
+                $j++;
+            }
+            $rowspanFecha[$i] = $j - $i;
+
+            // Dentro del mismo bloque de fecha, calculamos instructores consecutivos
+            $k = $i;
+            while ($k < $j) {
+                $m = $k + 1;
+                while ($m < $j && $reservas[$m]['instructor'] === $reservas[$k]['instructor']) {
+                    $m++;
+                }
+                $rowspanInstructor[$k] = $m - $k;
+                $k = $m;
+            }
+            $i = $j;
+        }
+    ?>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Fecha del informe</th>
+                <th colspan="4"></th>
+                <th><?= date('d-m-Y') ?></th>
+            </tr>
+            <tr>
+                <th>Fecha</th>
+                <th>Instructor</th>
+                <th>Actividad</th>
+                <th>Duración (min)</th>
+                <th>Participantes</th>
+                <th>Observaciones</th>
+            </tr>
+        </thead>
+        <tbody>
+            <?php foreach ($reservas as $idx => $r): ?>
+                <tr>
+                    <?php if ($rowspanFecha[$idx] > 0): ?>
+                        <td rowspan="<?= $rowspanFecha[$idx] ?>">
+                            <?= date('d/m/Y', strtotime($r['fecha'])) ?>
+                        </td>
+                    <?php endif; ?>
+
+                    <?php if ($rowspanInstructor[$idx] > 0): ?>
+                        <td rowspan="<?= $rowspanInstructor[$idx] ?>">
+                            <?= htmlspecialchars($r['instructor']) ?>
+                        </td>
+                    <?php endif; ?>
+
+                    <td><?= htmlspecialchars($r['actividad']) ?></td>
+                    <td><?= $r['duracion'] ?></td>
+                    <td><?= $r['participantes'] ?></td>
+                    <td><?= nl2br(htmlspecialchars($r['observaciones'])) ?></td>
+                </tr>
+            <?php endforeach; ?>
+        </tbody>
+        <tfoot>
+            <tr>
+                <th>TOTALES</th>
+                <th><?= $instructoresUnicos ?></th>
+                <th><?= $actividadesUnicas ?></th>
+                <th><?= $totalDuracion ?></th>
+                <th><?= $totalParticipantes ?></th>
+                <td></td>
+            </tr>
+        </tfoot>
+    </table>
+
+<?php elseif ($numReservas > 0): ?>
+    <!-- ===================================================================== -->
+    <!-- PARTE DE JONATHAN: Formulario dinámico (prerrellenado + errores)      -->
+    <!-- ===================================================================== -->
+    <form method="POST" action="">
+        <?php for ($i = 0; $i < $numReservas; $i++): ?>
+            <fieldset>
+                <legend>Reserva #<?= $i + 1 ?></legend>
+                <!-- TODO Jonathan:
+                     Pintar los 6 campos usando name="reservas[<?= $i ?>][nombre_campo]":
+                     - fecha (input type="date")
+                     - actividad (select con primera opción value="" -> "Sin valor" y bucle de $actividadesPermitidas)
+                     - instructor (select con primera opción value="" -> "Sin valor" y bucle de $instructoresPermitidos)
+                     - duracion (input type="number")
+                     - observaciones (textarea)
+                     - participantes (input type="number")
+                -->
+            </fieldset>
+        <?php endfor; ?>
+        <button type="submit" name="generar_planning">Generar planning</button>
+    </form>
+
+<?php else: ?>
+    <!-- ===================================================================== -->
+    <!-- PARTE DE JONATHAN: Formulario inicial (Método GET)                    -->
+    <!-- ===================================================================== -->
+    <form method="GET" action="">
+        <!-- TODO Jonathan: Input numérico para 'num_reservas', mostrar $errorGet si existe y botón de envío -->
+    </form>
+<?php endif; ?>
+
+</body>
+</html>
