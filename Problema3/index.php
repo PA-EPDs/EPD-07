@@ -1,602 +1,255 @@
-<!DOCTYPE html>
-<!--
-Click nbfs://nbhost/SystemFileSystem/Templates/Licenses/license-default.txt to change this license
-Click nbfs://nbhost/SystemFileSystem/Templates/Project/PHP/PHPProject.php to edit this template
--->
-
 <?php
-// LISTAS DE OPCIONES
-$tipos = ["Profesor/a", "Técnico"];
+// =========================================================================
+// ZONA COMPARTIDA (Listas permitidas y variables de estado)
+// =========================================================================
+$actividadesPermitidas = ["Spinning", "Yoga", "Natación", "Tenis", "Pilates", "Aeróbicos"];
+$instructoresPermitidos = ["Ana López", "Miguel Torres", "Carmen Ruiz", "David García", "Laura Martín"];
 
-$equipos = [
-    "Ordenador profesor",
-    "Ordenador alumno",
-    "Red",
-    "Proyector",
-    "Pantalla",
-    "Iluminación",
-    "Climatización",
-    "Otros"
-];
+$numReservas = 0;
+$reservas = [];      // Datos enviados por el usuario: $reservas[$i]['fecha'], etc.
+$errores = [];       // Errores detectados por Dani: $errores[$i]['X'] = "Mensaje";
+$mostrarTabla = false;
 
-// DATOS DEL FORMULARIO
-$datos = [
-    "nombre" => "",
-    "tipo" => "",
-    "identificacion" => "",
-    "laboratorio" => "",
-    "fecha" => "",
-    "hora" => "",
-    "equipo" => "",
-    "numero_equipos" => "",
-    "coste" => "",
-    "dias" => "",
-    "descripcion" => ""
-];
+// =========================================================================
+// PARTE DE JONATHAN (Paso 1: Recoger número de reservas por GET)
+// =========================================================================
+if (isset($_GET['num_reservas'])) {
+    // TODO Jonathan: Validar que $_GET['num_reservas'] sea un entero positivo (> 0)
+    // y guardarlo en $numReservas. Si no es válido, preparar mensaje de error.
+    $valorEntrada = $_GET['num_reservas'];
 
-$errores = [];
-$resultado = false;
-
-// FUNCIÓN PARA EVITAR PROBLEMAS CON HTML
-function limpiar($valor) {
-    return htmlspecialchars($valor, ENT_QUOTES, 'UTF-8');
+    if (!is_numeric($valorEntrada) || intval($valorEntrada) != $valorEntrada || intval($valorEntrada) <= 0) {
+        $numReservas = 1; // Por defecto si es inválido, mostrar el formulario de nuevo
+        $getErrors = array("El número de reservas debe ser un entero positivo mayor que 0.");
+    } else {
+        $numReservas = intval($valorEntrada);
+        $getErrors = array();
+    }
 }
 
-// FUNCIÓN PARA AVANZAR AL SIGUIENTE DÍA LABORABLE
-function siguienteDiaLaborable($fecha, &$finDeSemana) {
+// =========================================================================
+// PARTE DE DANI (Paso 2: Validar y procesar el envío por POST)
+// =========================================================================
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generar_planning'])) {
+    $reservas = $_POST['reservas'] ?? [];
+    $numReservas = count($reservas);
 
-    $fecha = $fecha->modify('+1 day');
-
-    while ($fecha->format('N') >= 6) {
-        $finDeSemana = true;
-        $fecha = $fecha->modify('+1 day');
-    }
-
-    return $fecha->setTime(9, 0);
-}
-
-// FUNCIÓN PARA CALCULAR LA FECHA LÍMITE
-function calcularFechaLimite($fecha, $dias, &$finDeSemana) {
-
-    // Convertimos los días en minutos laborables
-    $minutos = (int) round($dias * 480);
-
-    while ($fecha->format('N') >= 6) {
-        $finDeSemana = true;
-        $fecha = $fecha->modify('+1 day')->setTime(9, 0);
-    }
-
-    // Si es antes de las 9, comenzamos a las 9
-    if ($fecha->format('H:i') < '09:00') {
-        $fecha = $fecha->setTime(9, 0);
-    }
-
-    // Si son las 17 o más, pasamos al siguiente día
-    if ($fecha->format('H:i') >= '17:00') {
-        $fecha = siguienteDiaLaborable($fecha, $finDeSemana);
-    }
-
-    while ($minutos > 0) {
-
-        $finJornada = $fecha->setTime(17, 0);
-
-        $disponibles = ($finJornada->getTimestamp() - $fecha->getTimestamp()) / 60;
-
-        if ($minutos <= $disponibles) {
-
-            $fecha = $fecha->modify("+$minutos minutes");
-            $minutos = 0;
-        } else {
-
-            $minutos -= $disponibles;
-
-            $fecha = siguienteDiaLaborable(
-                    $fecha,
-                    $finDeSemana
-            );
-        }
-    }
-
-    return $fecha;
-}
-
-// PROCESAMIENTO DEL FORMULARIO
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-
-    // RECOGER Y LIMPIAR DATOS
-    foreach ($datos as $campo => $valor) {
-        $datos[$campo] = trim($_POST[$campo] ?? "");
-    }
-
-    // 1. NOMBRE
-    if ($datos["nombre"] == "") {
-        $errores["nombre"] = "El nombre es obligatorio.";
-    } elseif (mb_strlen($datos["nombre"], 'UTF-8') > 120) {
-        $errores["nombre"] = "Máximo 120 caracteres.";
-    }
-
-    // 2. TIPO DE INFORMANTE
-    if (!in_array($datos["tipo"], $tipos)) {
-        $errores["tipo"] = "Seleccione un tipo válido.";
-    }
-
-    // 3. IDENTIFICACIÓN
-    if ($datos["tipo"] == "Profesor/a") {
-        $patron = "/^PRO\d{6}$/";
-    } elseif ($datos["tipo"] == "Técnico") {
-        $patron = "/^TEC\d{6}$/";
-    } else {
-        $patron = "";
-    }
-
-    if ($patron == "" ||
-            !preg_match($patron, $datos["identificacion"])) {
-
-        $errores["identificacion"] = "Identificación incorrecta o no corresponde al tipo.";
-    }
-
-    // 4. LABORATORIO
-    if (!preg_match(
-                    "/^(LAB|AUL)-\d{3}$/",
-                    $datos["laboratorio"]
-            )) {
-        $errores["laboratorio"] = "Debe tener formato LAB-001 o AUL-001.";
-    }
-
-    // 5. FECHA
-    $fechaDeteccion = false;
-
-    if ($datos["fecha"] == "") {
-
-        $errores["fecha"] = "La fecha es obligatoria.";
-    } else {
-
-        $fechaDeteccion = date_create_from_format(
-                '!Y-m-d',
-                $datos["fecha"]
-        );
-
-        $partes = explode("-", $datos["fecha"]);
-
-        if (
-                !$fechaDeteccion ||
-                count($partes) != 3 ||
-                !checkdate(
-                        (int) $partes[1],
-                        (int) $partes[2],
-                        (int) $partes[0]
-                ) ||
-                $fechaDeteccion->format('Y-m-d') != $datos["fecha"]
-        ) {
-
-            $errores["fecha"] = "La fecha no es válida.";
-        } else {
-
-            $hoy = new DateTimeImmutable(date("Y-m-d"));
-
-            if ($fechaDeteccion > $hoy) {
-
-                $errores["fecha"] = "La fecha no puede ser posterior a hoy.";
-            } else {
-
-                $diferencia = $fechaDeteccion->diff($hoy)->days;
-
-                if ($diferencia > 15) {
-                    $errores["fecha"] = "La fecha no puede ser anterior a 15 días.";
-                }
-            }
-        }
-    }
-
-    // 6. HORA
-    if (!preg_match(
-                    "/^([01][0-9]|2[0-3]):[0-5][0-9]$/",
-                    $datos["hora"]
-            )) {
-        $errores["hora"] = "Introduzca una hora válida (HH:MM).";
-    }
-
-    // 7. EQUIPO AFECTADO
-    if (!in_array($datos["equipo"], $equipos)) {
-        $errores["equipo"] = "Seleccione un equipo válido.";
-    }
-
-    // 8. NÚMERO DE EQUIPOS
-    if (!preg_match("/^\d+$/", $datos["numero_equipos"])) {
-
-        $errores["numero_equipos"] = "Debe introducir un número entero.";
-    } else {
-
-        $numero = intval($datos["numero_equipos"]);
-
-        if ($numero < 1 || $numero > 40) {
-            $errores["numero_equipos"] = "El número debe estar entre 1 y 40.";
-        }
-    }
-
-    // 9. COSTE (OPCIONAL)
-    if ($datos["coste"] != "") {
-
-        if (
-                !is_numeric($datos["coste"]) ||
-                !preg_match(
-                        "/^\d+(\.\d{1,2})?$/",
-                        $datos["coste"]
-                )
-        ) {
-
-            $errores["coste"] = "Introduzca un importe con máximo 2 decimales.";
-        } else {
-
-            $coste = floatval($datos["coste"]);
-
-            if ($coste < 10 || $coste > 5000) {
-                $errores["coste"] = "El coste debe estar entre 10 y 5000 euros.";
-            }
-        }
-    }
-
-    // 10. DÍAS DE RESOLUCIÓN
-    if (!preg_match("/^\d+(\.\d)?$/", $datos["dias"])) {
-
-        $errores["dias"] = "Introduzca un número con máximo un decimal.";
-    } else {
-
-        $dias = floatval($datos["dias"]);
-
-        if ($dias < 0.5 || $dias > 10.0) {
-            $errores["dias"] = "Debe estar entre 0.5 y 10.0 días.";
-        }
-    }
-
-    // 11. DESCRIPCIÓN
-    if ($datos["descripcion"] == "") {
-
-        $errores["descripcion"] = "La descripción es obligatoria.";
-    } elseif (
-            mb_strlen($datos["descripcion"], 'UTF-8') > 500
-    ) {
-
-        $errores["descripcion"] = "Máximo 500 caracteres.";
-    }
-
-
-    // SI NO HAY ERRORES, PROCESAMOS LOS DATOS
-    if (empty($errores)) {
-
-        $fechaCompleta = DateTimeImmutable::createFromFormat(
-                '!Y-m-d H:i',
-                $datos["fecha"] . ' ' . $datos["hora"]
-        );
-
-        $finDeSemana = false;
-
-        $fueraHorario = (
-                $fechaCompleta->format('N') >= 6 ||
-                $datos["hora"] < '09:00' ||
-                $datos["hora"] >= '17:00'
-                );
-
-        $fechaLimite = calcularFechaLimite(
-                $fechaCompleta,
-                floatval($datos["dias"]),
-                $finDeSemana
-        );
-
-        $resultado = true;
-    }
+    // TODO Dani:
+    // 1. Recorrer $reservas, aplicar trim() y validar cada campo.
+    //    Si hay error en la fila $i y campo 'X', guardar en: $errores[$i]['X'] = "Descripción del error";
+    // 2. Si empty($errores):
+    //    - Aplicar mb_convert_case(..., MB_CASE_TITLE, 'UTF-8') a 'observaciones'.
+    //    - Ordenar $reservas con usort() (fecha ascendente, luego instructor ascendente).
+    //    - Poner $mostrarTabla = true;
 }
 ?>
-
 <!DOCTYPE html>
 <html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Gestión de Reservas - EPD 7</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 30px;
+            max-width: 900px;
+        }
+        fieldset {
+            border: 1px solid #ccc;
+            padding: 15px;
+            margin-bottom: 15px;
+            border-radius: 5px;
+        }
+        legend {
+            font-weight: bold;
+            color: #333;
+        }
+        label {
+            display: block;
+            margin-top: 10px;
+            font-weight: bold;
+        }
+        input[type="date"],
+        select,
+        textarea,
+        input[type="number"] {
+            padding: 6px 8px;
+            margin-top: 4px;
+            width: 100%;
+            box-sizing: border-box;
+            max-width: 300px;
+        }
+        input[type="submit"],
+        button {
+            padding: 10px 20px;
+            margin-top: 10px;
+            cursor: pointer;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            font-size: 1em;
+        }
+        input[type="submit"]:hover,
+        button:hover {
+            background-color: #45a049;
+        }
+        .campo-invalido {
+            border: 2px solid red;
+            background-color: #ffe6e6;
+        }
+        .mensaje-error {
+            color: red;
+            font-size: 0.9em;
+            display: block;
+            margin-top: 2px;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 15px;
+        }
+        th, td {
+            border: 1px solid #333;
+            padding: 8px 10px;
+            text-align: left;
+        }
+        th {
+            background-color: #4CAF50;
+            color: white;
+        }
+        tr:nth-child(even) {
+            background-color: #f2f2f2;
+        }
+        h1 {
+            color: #333;
+        }
+        h2 {
+            color: #555;
+        }
+    </style>
+</head>
+<body>
 
-    <head>
-        <meta charset="UTF-8">
-        <title>Gestión de incidencias</title>
+<h1>Gestión de Reservas - EPD 7</h1>
 
-        <style>
-            body {
-                font-family: Arial, sans-serif;
-                margin: 30px;
-            }
+<?php if ($mostrarTabla): ?>
+    <!-- ===================================================================== -->
+    <!-- PARTE DE DANI: Renderizado de la tabla resumen con rowspan y colspan  -->
+    <!-- ===================================================================== -->
+    <?php
+        // TODO Dani:
+        // 1. Calcular totales (instructores únicos, actividades únicas, suma duración, suma participantes).
+        // 2. Pintar la tabla con date('d-m-Y') en cabecera, rowspan en fecha/instructor y colspan en TOTALES.
+    ?>
 
-            label {
-                display: block;
-                margin-top: 12px;
-            }
+<?php elseif ($numReservas > 0): ?>
+    <!-- ===================================================================== -->
+    <!-- PARTE DE JONATHAN: Formulario dinámico (prerrellenado + errores)      -->
+    <!-- ===================================================================== -->
+    <form method="POST" action="">
+        <?php for ($i = 0; $i < $numReservas; $i++): ?>
+            <fieldset>
+                <legend>Reserva #<?= $i + 1 ?></legend>
 
-            input, select, textarea {
-                padding: 7px;
-                margin-top: 5px;
-                width: 300px;
-            }
-
-            input[type="radio"] {
-                width: auto;
-            }
-
-            input[type="submit"] {
-                margin-top: 20px;
-                cursor: pointer;
-                width: auto;
-            }
-
-            .campo-invalido {
-                border: 2px solid red;
-            }
-
-            .error {
-                color: red;
-                font-size: 14px;
-            }
-
-            .resultado {
-                margin-top: 30px;
-                padding: 20px;
-                border: 1px solid #ccc;
-            }
-        </style>
-
-    </head>
-
-    <body>
-
-        <h1>Gestión de incidencias de laboratorio</h1>
-
-<?php if (!$resultado): ?>
-
-            <form method="POST" action="">
-
-                <label>Nombre del informante:</label>
-
-                <input type="text" name="nombre"
-                       value="<?= limpiar($datos['nombre']) ?>"
-                       class="<?= isset($errores['nombre']) ? 'campo-invalido' : '' ?>">
-
-    <?php if (isset($errores['nombre'])): ?>
-                    <p class="error"><?= $errores['nombre'] ?></p>
-    <?php endif; ?>
-
-
-                <label>Tipo de informante:</label>
-
-    <?php foreach ($tipos as $tipo): ?>
-
-                    <input type="radio" name="tipo"
-                           value="<?= limpiar($tipo) ?>"
-        <?= $datos['tipo'] == $tipo ? 'checked' : '' ?>>
-
-                <?= limpiar($tipo) ?>
-
-    <?php endforeach; ?>
-
-    <?php if (isset($errores['tipo'])): ?>
-                    <p class="error"><?= $errores['tipo'] ?></p>
-    <?php endif; ?>
-
-
-                <label>Número de identificación:</label>
-
-                <input type="text" name="identificacion"
-                       value="<?= limpiar($datos['identificacion']) ?>"
-                       class="<?= isset($errores['identificacion']) ? 'campo-invalido' : '' ?>">
-
-    <?php if (isset($errores['identificacion'])): ?>
-                    <p class="error"><?= $errores['identificacion'] ?></p>
+                <label for="fecha_<?= $i ?>">Fecha:</label>
+                <input type="date"
+                       id="fecha_<?= $i ?>"
+                       name="reservas[<?= $i ?>][fecha]"
+                       value="<?= htmlspecialchars($reservas[$i]['fecha'] ?? '') ?>"
+                       class="<?= isset($errores[$i]['fecha']) ? 'campo-invalido' : '' ?>">
+                <?php if (isset($errores[$i]['fecha'])): ?>
+                    <span class="mensaje-error"><?= htmlspecialchars($errores[$i]['fecha']) ?></span>
                 <?php endif; ?>
 
-
-                <label>Laboratorio:</label>
-
-                <input type="text" name="laboratorio"
-                       value="<?= limpiar($datos['laboratorio']) ?>"
-                       class="<?= isset($errores['laboratorio']) ? 'campo-invalido' : '' ?>">
-
-                <?php if (isset($errores['laboratorio'])): ?>
-                    <p class="error"><?= $errores['laboratorio'] ?></p>
-                <?php endif; ?>
-
-
-                <label>Fecha de detección:</label>
-
-                <input type="date" name="fecha"
-                       value="<?= limpiar($datos['fecha']) ?>"
-                       class="<?= isset($errores['fecha']) ? 'campo-invalido' : '' ?>">
-
-    <?php if (isset($errores['fecha'])): ?>
-                    <p class="error"><?= $errores['fecha'] ?></p>
-                <?php endif; ?>
-
-
-                <label>Hora de detección:</label>
-
-                <input type="text" name="hora"
-                       placeholder="HH:MM"
-                       value="<?= limpiar($datos['hora']) ?>"
-                       class="<?= isset($errores['hora']) ? 'campo-invalido' : '' ?>">
-
-                <?php if (isset($errores['hora'])): ?>
-                    <p class="error"><?= $errores['hora'] ?></p>
-                <?php endif; ?>
-
-
-                <label>Equipo afectado:</label>
-
-                <select name="equipo"
-                        class="<?= isset($errores['equipo']) ? 'campo-invalido' : '' ?>">
-
-                    <option value="">Sin valor</option>
-
-                <?php foreach ($equipos as $equipo): ?>
-
-                        <option value="<?= limpiar($equipo) ?>"
-        <?= $datos['equipo'] == $equipo ? 'selected' : '' ?>>
-
-        <?= limpiar($equipo) ?>
-
+                <label for="actividad_<?= $i ?>">Actividad:</label>
+                <select id="actividad_<?= $i ?>"
+                        name="reservas[<?= $i ?>][actividad]"
+                        class="<?= isset($errores[$i]['actividad']) ? 'campo-invalido' : '' ?>">
+                    <option value="">-- Seleccionar --</option>
+                    <?php foreach ($actividadesPermitidas as $actividad): ?>
+                        <option value="<?= htmlspecialchars($actividad) ?>"
+                            <?= ($reservas[$i]['actividad'] ?? '') == $actividad ? 'selected' : '' ?>>
+                            <?= htmlspecialchars($actividad) ?>
                         </option>
-
-    <?php endforeach; ?>
-
+                    <?php endforeach; ?>
                 </select>
-
-                <?php if (isset($errores['equipo'])): ?>
-                    <p class="error"><?= $errores['equipo'] ?></p>
-    <?php endif; ?>
-
-
-                <label>Número de equipos afectados:</label>
-
-                <input type="number" name="numero_equipos"
-                       value="<?= limpiar($datos['numero_equipos']) ?>"
-                       class="<?= isset($errores['numero_equipos']) ? 'campo-invalido' : '' ?>">
-
-                    <?php if (isset($errores['numero_equipos'])): ?>
-                    <p class="error"><?= $errores['numero_equipos'] ?></p>
-                            <?php endif; ?>
-
-
-                <label>Coste estimado de reparación:</label>
-
-                <input type="number" name="coste" step="0.01"
-                       value="<?= limpiar($datos['coste']) ?>"
-                       class="<?= isset($errores['coste']) ? 'campo-invalido' : '' ?>">
-
-    <?php if (isset($errores['coste'])): ?>
-                    <p class="error"><?= $errores['coste'] ?></p>
+                <?php if (isset($errores[$i]['actividad'])): ?>
+                    <span class="mensaje-error"><?= htmlspecialchars($errores[$i]['actividad']) ?></span>
                 <?php endif; ?>
 
-
-                <label>Días laborables para resolución:</label>
-
-                <input type="number" name="dias" step="0.1"
-                       value="<?= limpiar($datos['dias']) ?>"
-                       class="<?= isset($errores['dias']) ? 'campo-invalido' : '' ?>">
-
-    <?php if (isset($errores['dias'])): ?>
-                    <p class="error"><?= $errores['dias'] ?></p>
+                <label for="instructor_<?= $i ?>">Instructor:</label>
+                <select id="instructor_<?= $i ?>"
+                        name="reservas[<?= $i ?>][instructor]"
+                        class="<?= isset($errores[$i]['instructor']) ? 'campo-invalido' : '' ?>">
+                    <option value="">-- Seleccionar --</option>
+                    <?php foreach ($instructoresPermitidos as $instructor): ?>
+                        <option value="<?= htmlspecialchars($instructor) ?>"
+                            <?= ($reservas[$i]['instructor'] ?? '') == $instructor ? 'selected' : '' ?>>
+                            <?= htmlspecialchars($instructor) ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+                <?php if (isset($errores[$i]['instructor'])): ?>
+                    <span class="mensaje-error"><?= htmlspecialchars($errores[$i]['instructor']) ?></span>
                 <?php endif; ?>
 
-
-                <label>Descripción de la incidencia:</label>
-
-                <textarea name="descripcion"
-                          class="<?= isset($errores['descripcion']) ? 'campo-invalido' : '' ?>"><?= limpiar($datos['descripcion']) ?></textarea>
-
-    <?php if (isset($errores['descripcion'])): ?>
-                    <p class="error"><?= $errores['descripcion'] ?></p>
+                <label for="duracion_<?= $i ?>">Duración (minutos):</label>
+                <input type="number"
+                       id="duracion_<?= $i ?>"
+                       name="reservas[<?= $i ?>][duracion]"
+                       min="1"
+                       value="<?= htmlspecialchars($reservas[$i]['duracion'] ?? '') ?>"
+                       class="<?= isset($errores[$i]['duracion']) ? 'campo-invalido' : '' ?>">
+                <?php if (isset($errores[$i]['duracion'])): ?>
+                    <span class="mensaje-error"><?= htmlspecialchars($errores[$i]['duracion']) ?></span>
                 <?php endif; ?>
 
+                <label for="participantes_<?= $i ?>">Número de participantes:</label>
+                <input type="number"
+                       id="participantes_<?= $i ?>"
+                       name="reservas[<?= $i ?>][participantes]"
+                       min="1"
+                       value="<?= htmlspecialchars($reservas[$i]['participantes'] ?? '') ?>"
+                       class="<?= isset($errores[$i]['participantes']) ? 'campo-invalido' : '' ?>">
+                <?php if (isset($errores[$i]['participantes'])): ?>
+                    <span class="mensaje-error"><?= htmlspecialchars($errores[$i]['participantes']) ?></span>
+                <?php endif; ?>
 
-                <br>
-
-                <input type="submit" value="Enviar">
-
-            </form>
-
+                <label for="observaciones_<?= $i ?>">Observaciones:</label>
+                <textarea id="observaciones_<?= $i ?>"
+                          name="reservas[<?= $i ?>][observaciones]"
+                          rows="3"
+                          cols="40"
+                          class="<?= isset($errores[$i]['observaciones']) ? 'campo-invalido' : '' ?>"><?= htmlspecialchars($reservas[$i]['observaciones'] ?? '') ?></textarea>
+                <?php if (isset($errores[$i]['observaciones'])): ?>
+                    <span class="mensaje-error"><?= htmlspecialchars($errores[$i]['observaciones']) ?></span>
+                <?php endif; ?>
+            </fieldset>
+        <?php endfor; ?>
+        <button type="submit" name="generar_planning">Generar planning</button>
+    </form>
 
 <?php else: ?>
-
-            <div class="resultado">
-
-                <h2>Resumen de la incidencia</h2>
-
-                <p>
-                    <strong>Informante:</strong>
-
-    <?= $datos['tipo'] == 'Profesor/a' ? 'Profesora' : 'Técnico' ?>
-
-                <?= limpiar($datos['nombre']) ?>
-
-                    (<?= limpiar($datos['identificacion']) ?>)
-                </p>
-
-                <p>
-                    <strong>Laboratorio:</strong>
-    <?= limpiar($datos['laboratorio']) ?>
-                </p>
-
-                <p>
-                    <strong>Detección:</strong>
-
-            <?= $fechaCompleta->format('d/m/Y') ?>
-
-                    a las <?= limpiar($datos['hora']) ?>
-                </p>
-
-                <p>
-                    <strong>Equipo afectado:</strong>
-
-                    <?= limpiar($datos['equipo']) ?>
-
-                    (<?= intval($datos['numero_equipos']) ?> equipos)
-                </p>
-
-                <p>
-                    <strong>Coste estimado de reparación:</strong>
-
-    <?php if ($datos['coste'] != ""): ?>
-
-                        <?= number_format(floatval($datos['coste']), 2, ',', '.') ?> €
-
-    <?php else: ?>
-
-                        No estimado
-
-                    <?php endif; ?>
-                </p>
-
-                <p>
-                    <strong>Días laborables de resolución:</strong>
-    <?= limpiar($datos['dias']) ?> días
-                </p>
-
-                <p>
-                    <strong>Fecha límite de resolución:</strong>
-
-    <?= $fechaLimite->format('d/m/Y - H:i') ?>
-                </p>
-
-    <?php if ($fueraHorario): ?>
-
-                    <p>
-                        <em>
-                            Detección fuera del horario de atención:
-                            el cómputo comienza en el siguiente momento
-                            laborable a las 9:00.
-                        </em>
-                    </p>
-
-                    <?php endif; ?>
-
-    <?php if ($finDeSemana): ?>
-
-                    <p>
-                        <em>Fin de semana excluido del cálculo.</em>
-                    </p>
-
-    <?php endif; ?>
-
-                <p>
-                    <strong>Descripción:</strong>
-
-                <?=
-                mb_convert_case(
-                        $datos['descripcion'],
-                        MB_CASE_UPPER,
-                        'UTF-8'
-                )
-                ?>
-                </p>
-
-                <br>
-
-                <a href="index.php">Registrar otra incidencia</a>
-
-            </div>
-
+    <!-- ===================================================================== -->
+    <!-- PARTE DE JONATHAN: Formulario inicial (Método GET)                    -->
+    <!-- ===================================================================== -->
+    <form method="GET" action="">
+        <label for="num_reservas">Número de reservas:</label>
+        <input type="number"
+               id="num_reservas"
+               name="num_reservas"
+               min="1"
+               step="1"
+               placeholder="Introduce un número entero positivo"
+               class="<?= (isset($getErrors) && !empty($getErrors)) ? 'campo-invalido' : '' ?>">
+        <?php if (isset($getErrors) && !empty($getErrors)): ?>
+            <span class="mensaje-error"><?= htmlspecialchars($getErrors[0]) ?></span>
+        <?php endif; ?>
+        <br>
+        <button type="submit">Siguiente</button>
+    </form>
 <?php endif; ?>
 
-    </body>
+</body>
 </html>
